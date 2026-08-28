@@ -222,7 +222,18 @@ function App() {
       <div className="topbar-actions">
         {ghError && <span className="gh-inline-error" role="alert">{ghError}</span>}
         {ghUser ? (<div className="gh-user-badge"><img src={ghUser.avatar_url} alt={ghUser.login} className="gh-avatar" /><span className="gh-login">{ghUser.login}</span><button className="gh-disconnect" onClick={handleGhDisconnect} title="Disconnect"><LogOut size={13} /></button></div>)
-        : (<button className="gh-connect-btn" onClick={handleGhConnect} disabled={ghConnecting}>{ghConnecting ? <Loader2 size={14} className="spin" /> : <Github size={14} />}{ghConnecting ? 'Connecting...' : 'Connect GitHub'}</button>)}
+        : (<>
+          {!showTokenInput ? (<>
+            <button className="gh-connect-btn" onClick={handleGhConnect} disabled={ghConnecting}>{ghConnecting ? <Loader2 size={14} className="spin" /> : <Link2 size={14} />}{ghConnecting ? 'Connecting...' : 'OAuth'}</button>
+            <button className="gh-connect-btn" onClick={() => setShowTokenInput(true)}><Github size={14} /> Token</button>
+          </>) : (
+            <div className="token-input-row topbar-token-row">
+              <input type="password" className="token-input" placeholder="github_pat_..." value={tokenInput} onChange={e => setTokenInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') handleTokenConnect(); }} autoFocus />
+              <button className="gh-connect-btn" onClick={handleTokenConnect} disabled={tokenConnecting || !tokenInput.trim()}>{tokenConnecting ? <Loader2 size={13} className="spin" /> : <Check size={13} />} Connect</button>
+              <button className="gh-connect-btn" onClick={() => { setShowTokenInput(false); setTokenInput(''); }}><X size={13} /></button>
+            </div>
+          )}
+        </>)}
         <a className="github-link" href="https://github.com/MelroseSaint/repositoryGenV3" target="_blank" rel="noreferrer"><Github size={15} /> Source</a>
       </div>
     </header>

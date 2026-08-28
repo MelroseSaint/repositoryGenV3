@@ -378,6 +378,8 @@ footer {
 }
 .token-input:focus { border-color: var(--fg-muted); }
 .token-input::placeholder { color: var(--fg-muted); opacity: .5; }
+.topbar-token-row { min-width: 320px; }
+.topbar-token-row .token-input { padding: 6px 10px; font-size: 11px; min-width: 160px; }
 .gh-success, .gh-error {
   display: flex; align-items: center; gap: 8px; padding: 10px 14px;
   border-radius: 6px; font-family: 'JetBrains Mono', monospace; font-size: 11px;
