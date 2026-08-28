@@ -290,6 +290,48 @@ footer {
 .reveal { opacity: 0; transform: translateY(12px); transition: opacity .35s ease, transform .35s ease; }
 .reveal.visible { opacity: 1; transform: translateY(0); }
 
+/* ── GitHub OAuth ── */
+.topbar-actions { display: flex; gap: 16px; align-items: center; }
+.gh-connect-btn {
+  display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px;
+  border: 1px solid var(--border); border-radius: 6px; background: transparent;
+  color: var(--fg-muted); font-family: 'JetBrains Mono', monospace; font-size: 11px;
+  letter-spacing: .04em; transition: all .15s;
+}
+.gh-connect-btn:hover { color: var(--fg); border-color: var(--fg-muted); }
+.gh-connect-btn:disabled { opacity: .5; cursor: wait; }
+.gh-user-badge {
+  display: flex; align-items: center; gap: 8px; padding: 4px 10px 4px 4px;
+  border: 1px solid var(--border); border-radius: 20px; background: var(--bg-surface);
+}
+.gh-avatar { width: 22px; height: 22px; border-radius: 50%; }
+.gh-login { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--fg); }
+.gh-disconnect {
+  display: grid; place-items: center; width: 22px; height: 22px; border: 0;
+  background: transparent; color: var(--fg-muted); border-radius: 50%;
+}
+.gh-disconnect:hover { color: var(--destructive); background: rgba(239,68,68,.1); }
+.spin { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.export-actions { display: flex; gap: 12px; flex-wrap: wrap; }
+.gh-push-btn {
+  display: inline-flex; align-items: center; gap: 8px; padding: 16px 24px;
+  border: 1px solid var(--border); border-radius: 6px; background: #24292f;
+  color: var(--fg); font-family: 'JetBrains Mono', monospace; font-size: 12px;
+  letter-spacing: .03em; transition: all .15s;
+}
+.gh-push-btn:hover { background: #2c3138; border-color: var(--fg-muted); }
+.gh-push-btn:disabled { opacity: .5; cursor: wait; }
+.gh-success, .gh-error {
+  display: flex; align-items: center; gap: 8px; padding: 10px 14px;
+  border-radius: 6px; font-family: 'JetBrains Mono', monospace; font-size: 11px;
+  margin-top: 12px;
+}
+.gh-success { background: rgba(34,197,94,.08); color: var(--accent); border: 1px solid rgba(34,197,94,.2); }
+.gh-success a { color: var(--accent); }
+.gh-error { background: rgba(239,68,68,.08); color: var(--destructive); border: 1px solid rgba(239,68,68,.2); }
+
 /* ── Responsive ── */
 @media (max-width: 900px) {
   .hero { grid-template-columns: 1fr; }

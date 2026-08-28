@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import JSZip from 'jszip';
-import { ArrowDown, Box, Check, ChevronRight, Code2, Download, FileCode2, Folder, Github, LockKeyhole, PackageCheck, UploadCloud, Triangle } from 'lucide-react';
+import { ArrowDown, Box, Check, ChevronRight, Code2, Download, FileCode2, Folder, Github, Link2, Loader2, LogOut, UploadCloud, Triangle } from 'lucide-react';
 import { detectStackLocally, IngestedFile, mergeFiles, parsePastedContent, scaffoldFiles, toFileTree } from './services/ingestion';
+import { connectGitHub, getToken, getGitHubUser, createRepo, pushFiles, GitHubUser } from './services/githubAuth';
 
 /* ── Scroll reveal (ui-ux-pro-max-skill: subtle tier, 300-400ms, power1.out) ── */
 function useReveal() {
@@ -24,13 +25,11 @@ function Walkthrough() {
       <span className="walkthrough-title">repo preview</span>
     </div>
     <div className="walkthrough-frames">
-      {/* Frame 1: Paste */}
       <div className="walkthrough-frame">
         <span className="frame-label">01 / intake</span>
         <p className="frame-heading">Paste your code.</p>
         <div className="frame-code"><span className="kw">import</span> {'{'} useState {'}'} <span className="kw">from</span> <span className="str">'react'</span>;{'\n\n'}<span className="kw">export default function</span> <span className="fn">App</span>() {'{\n'}  <span className="kw">const</span> [count, setCount] = <span className="fn">useState</span>(0);{'\n'}  <span className="kw">return</span> (&lt;<span className="fn">main</span>&gt;{'\n'}    &lt;<span className="fn">h1</span>&gt;Count: {'{count}'}&lt;/<span className="fn">h1</span>&gt;{'\n'}    &lt;<span className="fn">button</span> onClick={'{'}() =&gt; <span className="fn">setCount</span>(c =&gt; c + 1){'}'}&gt;+1&lt;/<span className="fn">button</span>&gt;{'\n'}  &lt;/<span className="fn">main</span>&gt;);{'\n'}{'}'}</div>
       </div>
-      {/* Frame 2: Detect */}
       <div className="walkthrough-frame">
         <span className="frame-label">02 / detect</span>
         <p className="frame-heading">What we picked up.</p>
@@ -41,7 +40,6 @@ function Walkthrough() {
         </div>
         <div className="frame-code"><span className="hi">60% confidence</span> · 1 file · 0 issues{'\n\n'}Detection based on: import syntax, React hooks,{'\n'}JSX return, .tsx file extension.</div>
       </div>
-      {/* Frame 3: Files */}
       <div className="walkthrough-frame">
         <span className="frame-label">03 / files</span>
         <p className="frame-heading">Check the structure.</p>
@@ -54,13 +52,11 @@ function Walkthrough() {
           <div className="frame-file" style={{ paddingLeft: 20 }}><FileCode2 size={12} /> index.ts</div>
         </div>
       </div>
-      {/* Frame 4: Configure */}
       <div className="walkthrough-frame">
         <span className="frame-label">04 / configure</span>
         <p className="frame-heading">Name it and review warnings.</p>
         <div className="frame-code"><span className="hi">CLEAN</span> — no issues found{'\n\n'}✓  README, .gitignore, env template, LICENSE{'\n'}✓  Duplicate files and unsafe paths filtered{'\n'}✓  No hardcoded secrets detected</div>
       </div>
-      {/* Frame 5: Ship */}
       <div className="walkthrough-frame">
         <span className="frame-label">05 / done</span>
         <p className="frame-heading">Your repo is ready.</p>
@@ -88,10 +84,62 @@ function App() {
   const [selectedPath, setSelectedPath] = useState('');
   const [fileContents, setFileContents] = useState<Record<string, string>>({});
 
+  // GitHub state
+  const [ghUser, setGhUser] = useState<GitHubUser | null>(null);
+  const [ghToken, setGhToken] = useState<string | null>(null);
+  const [ghConnecting, setGhConnecting] = useState(false);
+  const [ghPushing, setGhPushing] = useState(false);
+  const [ghPushResult, setGhPushResult] = useState<{ success: boolean; url?: string; error?: string } | null>(null);
+
   const detected = useMemo(() => detectStackLocally(files), [files]);
   const tree = useMemo(() => toFileTree(files), [files]);
   const selectedContent = fileContents[selectedPath] ?? files.find(file => file.path === selectedPath)?.content ?? '';
   const securityFindings = files.filter(file => /(?:api[_-]?key|secret|password|token)\s*[:=]\s*["'][^"']+/i.test(file.content) || /(^|\/)\.env$/.test(file.path));
+
+  // Check for GitHub OAuth callback on mount
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const state = params.get('state');
+    if (params.get('github_connected') === '1' && state) {
+      getToken(state).then(token => {
+        if (token) {
+          setGhToken(token);
+          getGitHubUser(token).then(u => setGhUser(u));
+        }
+        window.history.replaceState({}, '', window.location.pathname);
+      });
+    }
+  }, []);
+
+  const handleGhConnect = async () => {
+    setGhConnecting(true);
+    try {
+      const { state } = await connectGitHub();
+      const token = await getToken(state);
+      if (token) {
+        setGhToken(token);
+        const user = await getGitHubUser(token);
+        setGhUser(user);
+      }
+    } catch (err) {
+      console.error('GitHub connect failed:', err);
+    } finally { setGhConnecting(false); }
+  };
+
+  const handleGhDisconnect = () => { setGhToken(null); setGhUser(null); };
+
+  const handlePushToGitHub = async () => {
+    if (!ghToken) { handleGhConnect(); return; }
+    setGhPushing(true); setGhPushResult(null);
+    try {
+      const filePayload = files.map(f => ({ path: f.path, content: fileContents[f.path] ?? f.content }));
+      const repo = await createRepo(ghToken, name, description, true);
+      const result = await pushFiles(ghToken, repo.owner, repo.name, filePayload, `Initial commit via RepoGen V3`);
+      setGhPushResult({ success: true, url: result.url });
+    } catch (err: any) {
+      setGhPushResult({ success: false, error: err.message || 'Push failed' });
+    } finally { setGhPushing(false); }
+  };
 
   const ingest = (newFiles: IngestedFile[], newIssues = issues) => {
     const merged = mergeFiles([...files, ...newFiles]);
@@ -124,7 +172,21 @@ function App() {
     <header className="topbar">
       <a className="brand" href="#top"><span className="brand-mark"><Box size={14} /></span><span>REPOGEN <b>V3</b></span></a>
       <div className="topbar-note"><span className="live-dot" /> BROWSER-LOCAL</div>
-      <a className="github-link" href="https://github.com/MelroseSaint/repositoryGenV3" target="_blank" rel="noreferrer"><Github size={15} /> Source</a>
+      <div className="topbar-actions">
+        {ghUser ? (
+          <div className="gh-user-badge">
+            <img src={ghUser.avatar_url} alt={ghUser.login} className="gh-avatar" />
+            <span className="gh-login">{ghUser.login}</span>
+            <button className="gh-disconnect" onClick={handleGhDisconnect} title="Disconnect"><LogOut size={13} /></button>
+          </div>
+        ) : (
+          <button className="gh-connect-btn" onClick={handleGhConnect} disabled={ghConnecting}>
+            {ghConnecting ? <Loader2 size={14} className="spin" /> : <Github size={14} />}
+            {ghConnecting ? 'Connecting...' : 'Connect GitHub'}
+          </button>
+        )}
+        <a className="github-link" href="https://github.com/MelroseSaint/repositoryGenV3" target="_blank" rel="noreferrer"><Github size={15} /> Source</a>
+      </div>
     </header>
     <main id="top">
       <section className="hero">
@@ -133,12 +195,8 @@ function App() {
           <h1>Unstructured code.<br />Organized <em>repo</em>.</h1>
           <p className="hero-copy">Drop what you have — pasted blocks, loose files, a ZIP you never cleaned up. RepoGen sorts it into a repo with a README, .gitignore, env template, and the structure your stack needs.</p>
           <div className="hero-cta">
-            <button className="scroll-cue" onClick={() => document.getElementById('workspace')?.scrollIntoView({ behavior: 'smooth' })}>
-              GET STARTED <ArrowDown size={14} />
-            </button>
-            <a href="https://github.com/MelroseSaint/repositoryGenV3" target="_blank" rel="noreferrer" style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11, letterSpacing: '.06em', color: 'var(--fg-muted)' }}>
-              VIEW SOURCE →
-            </a>
+            <button className="scroll-cue" onClick={() => document.getElementById('workspace')?.scrollIntoView({ behavior: 'smooth' })}>GET STARTED <ArrowDown size={14} /></button>
+            <a href="https://github.com/MelroseSaint/repositoryGenV3" target="_blank" rel="noreferrer" style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11, letterSpacing: '.06em', color: 'var(--fg-muted)' }}>VIEW SOURCE →</a>
           </div>
         </div>
         <Walkthrough />
@@ -153,7 +211,7 @@ function App() {
           {stage === 'signal' && <Signal detected={detected} files={files} issues={issues} onPrepare={prepare} onBack={() => go('intake')} />}
           {stage === 'review' && <Review tree={tree} selectedPath={selectedPath} setSelectedPath={setSelectedPath} content={selectedContent} onChange={(content) => setFileContents(prev => ({ ...prev, [selectedPath]: content }))} onNext={() => go('harden')} onBack={() => go('signal')} />}
           {stage === 'harden' && <Harden name={name} setName={setName} description={description} setDescription={setDescription} findings={securityFindings} issues={issues} onShip={download} onBack={() => go('review')} />}
-          {stage === 'export' && <Export name={name} files={files} onDownload={download} onReset={() => { setFiles([]); setInput(''); setStage('intake'); }} />}
+          {stage === 'export' && <Export name={name} files={files} onDownload={download} onReset={() => { setFiles([]); setInput(''); setStage('intake'); }} ghUser={ghUser} ghPushing={ghPushing} ghPushResult={ghPushResult} onPushGitHub={handlePushToGitHub} onConnectGitHub={handleGhConnect} />}
         </div>
       </section>
     </main>
@@ -169,7 +227,7 @@ function Intake({ input, setInput, onAnalyze, onUpload }: { input: string; setIn
       <div className="dropzone"><input id="project-upload" type="file" multiple accept=".zip,.js,.jsx,.ts,.tsx,.py,.go,.rs,.html,.css,.json,.md" onChange={onUpload} /><label htmlFor="project-upload"><UploadCloud size={24} /><strong>Drop files or a ZIP here</strong><span>Individual files or full project archives</span></label></div>
       <div className="pastebox"><div className="editor-bar"><span><Code2 size={13} /> PASTE</span><button onClick={() => setInput('')}>CLEAR</button></div><textarea value={input} onChange={e => setInput(e.target.value)} placeholder={demo} spellCheck={false} /><button className="primary-action" disabled={!input.trim()} onClick={onAnalyze}>Organize <ChevronRight size={14} /></button></div>
     </div>
-    <div ref={r3} className="reveal trust-row"><span><LockKeyhole size={13} /> Runs entirely in your browser</span><span><PackageCheck size={13} /> No account needed</span></div>
+    <div ref={r3} className="reveal trust-row"><span>🔒 Runs entirely in your browser</span><span>✓ No account needed</span></div>
   </div>;
 }
 
@@ -209,9 +267,29 @@ function Harden({ name, setName, description, setDescription, findings, issues, 
   </div>;
 }
 
-function Export({ name, files, onDownload, onReset }: { name: string; files: IngestedFile[]; onDownload: () => void; onReset: () => void }) {
+function Export({ name, files, onDownload, onReset, ghUser, ghPushing, ghPushResult, onPushGitHub, onConnectGitHub }: {
+  name: string; files: IngestedFile[]; onDownload: () => void; onReset: () => void;
+  ghUser: GitHubUser | null; ghPushing: boolean;
+  ghPushResult: { success: boolean; url?: string; error?: string } | null;
+  onPushGitHub: () => void; onConnectGitHub: () => void;
+}) {
   const r1 = useReveal();
-  return <div ref={r1} className="reveal panel export-panel"><span className="overline">05 / done</span><div className="export-mark"><Check size={24} /></div><h2>Your repo is ready.</h2><p>{files.length} files, organized and packaged. Download the ZIP, extract it, and push to GitHub.</p><button className="primary-action big" onClick={onDownload}><Download size={16} /> Download {name || 'project'}.zip</button><button className="quiet-action" onClick={onReset}>Start over</button></div>;
+  return <div ref={r1} className="reveal panel export-panel"><span className="overline">05 / done</span><div className="export-mark"><Check size={24} /></div><h2>Your repo is ready.</h2><p>{files.length} files, organized and packaged. Download the ZIP, or connect GitHub to push directly.</p>
+    <div className="export-actions">
+      <button className="primary-action big" onClick={onDownload}><Download size={16} /> Download {name || 'project'}.zip</button>
+      {ghUser ? (
+        <button className="gh-push-btn" onClick={onPushGitHub} disabled={ghPushing}>
+          {ghPushing ? <Loader2 size={15} className="spin" /> : <Github size={15} />}
+          {ghPushing ? 'Pushing...' : `Push to ${ghUser.login}/${name}`}
+        </button>
+      ) : (
+        <button className="gh-push-btn" onClick={onConnectGitHub}><Link2 size={15} /> Connect GitHub to push</button>
+      )}
+    </div>
+    {ghPushResult?.success && <div className="gh-success"><Check size={15} /><span>Pushed to <a href={ghPushResult.url} target="_blank" rel="noreferrer">{ghPushResult.url}</a></span></div>}
+    {ghPushResult?.error && <div className="gh-error"><Triangle size={15} /><span>{ghPushResult.error}</span></div>}
+    <button className="quiet-action" onClick={onReset}>Start over</button>
+  </div>;
 }
 
 export default App;
