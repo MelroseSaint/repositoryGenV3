@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import JSZip from 'jszip';
-import { ArrowDown, Box, Check, ChevronRight, Code2, Download, FileCode2, Folder, Github, Link2, Loader2, LogOut, UploadCloud, Triangle } from 'lucide-react';
+import { ArrowDown, Box, Check, ChevronRight, Code2, Download, FileCode2, Folder, Github, Link2, Loader2, LogOut, Shield, UploadCloud, Triangle, X } from 'lucide-react';
 import { detectStackLocally, IngestedFile, mergeFiles, parsePastedContent, scaffoldFiles, toFileTree } from './services/ingestion';
-import { connectGitHub, getToken, getGitHubUser, createRepo, pushFiles, GitHubUser } from './services/githubAuth';
+import { connectGitHub, getToken, getGitHubUser, createRepo, pushFiles, GitHubUser, validateFineGrainedToken, createRepoWithToken, pushFilesWithProgress, checkTokenPermissions, describePermissions, persistGitHubAuth, loadPersistedGitHubAuth, clearPersistedGitHubAuth, TokenPermissions, PushProgress } from './services/githubAuth';
 
 /* ── Scroll reveal ── */
 function useReveal() {
@@ -132,6 +132,17 @@ function App() {
   const [ghPushing, setGhPushing] = useState(false);
   const [ghPushResult, setGhPushResult] = useState<{ success: boolean; url?: string; error?: string } | null>(null);
   const [ghError, setGhError] = useState<string | null>(null);
+  const [tokenInput, setTokenInput] = useState('');
+  const [showTokenInput, setShowTokenInput] = useState(false);
+  const [tokenConnecting, setTokenConnecting] = useState(false);
+  const [useTokenAuth, setUseTokenAuth] = useState(false);
+  const [tokenPermissions, setTokenPermissions] = useState<TokenPermissions | null>(null);
+  const [showPermissions, setShowPermissions] = useState(false);
+  const [orgName, setOrgName] = useState('');
+  const [showOrgInput, setShowOrgInput] = useState(false);
+  const [pushProgress, setPushProgress] = useState<PushProgress | null>(null);
+  const [commitMessage, setCommitMessage] = useState('Initial commit via RepoGen V3');
+  const [showAdvanced, setShowAdvanced] = useState(false);
 
   const detected = useMemo(() => detectStackLocally(files), [files]);
   const tree = useMemo(() => toFileTree(files), [files]);
@@ -139,17 +150,62 @@ function App() {
   const securityFindings = files.filter(file => /(?:api[_-]?key|secret|password|token)\s*[:=]\s*["'][^"']+/i.test(file.content) || /(^|\/)\.env$/.test(file.path));
 
   useEffect(() => {
+    // 1. Handle OAuth callback
     const params = new URLSearchParams(window.location.search);
     const state = params.get('state');
     if (params.get('github_connected') === '1' && state) {
-      getToken(state).then(token => { if (token) { setGhToken(token); getGitHubUser(token).then(u => setGhUser(u)); } });
+      getToken(state).then(token => {
+        if (token) {
+          setGhToken(token);
+          getGitHubUser(token).then(u => {
+            if (u) {
+              setGhUser(u);
+              setUseTokenAuth(false);
+              persistGitHubAuth(token, u, 'oauth');
+            }
+          });
+        }
+      });
       window.history.replaceState({}, '', window.location.pathname);
+      return;
     }
+
+    // 2. Load persisted auth from localStorage
+    loadPersistedGitHubAuth().then(persisted => {
+      if (persisted) {
+        setGhToken(persisted.token);
+        setGhUser(persisted.user);
+        setUseTokenAuth(persisted.authType === 'token');
+        // Check permissions in background for fine-grained tokens
+        if (persisted.authType === 'token') {
+          checkTokenPermissions(persisted.token).then(setTokenPermissions).catch(() => {});
+        }
+      }
+    });
   }, []);
 
-  const handleGhConnect = async () => { setGhConnecting(true); setGhError(null); try { const { state } = await connectGitHub(); const token = await getToken(state); if (!token) throw new Error('GitHub authorization did not return a token.'); const user = await getGitHubUser(token); if (!user) throw new Error('GitHub authorization succeeded, but the account could not be loaded.'); setGhToken(token); setGhUser(user); } catch (e) { setGhError(e instanceof Error ? e.message : 'GitHub connection failed.'); } finally { setGhConnecting(false); } };
-  const handleGhDisconnect = () => { setGhToken(null); setGhUser(null); };
-  const handlePushToGitHub = async () => { if (!ghToken) { handleGhConnect(); return; } setGhPushing(true); setGhPushResult(null); try { const fp = files.map(f => ({ path: f.path, content: fileContents[f.path] ?? f.content })); const repo = await createRepo(ghToken, name, description, true); const r = await pushFiles(ghToken, repo.owner, repo.name, fp, 'Initial commit via RepoGen V3'); setGhPushResult({ success: true, url: r.url }); } catch (e: any) { setGhPushResult({ success: false, error: e.message || 'Push failed' }); } finally { setGhPushing(false); } };
+  const handleGhConnect = async () => { setGhConnecting(true); setGhError(null); try { const { state } = await connectGitHub(); const token = await getToken(state); if (!token) throw new Error('GitHub authorization did not return a token.'); const user = await getGitHubUser(token); if (!user) throw new Error('GitHub authorization succeeded, but the account could not be loaded.'); setGhToken(token); setGhUser(user); setUseTokenAuth(false); persistGitHubAuth(token, user, 'oauth'); } catch (e) { setGhError(e instanceof Error ? e.message : 'GitHub connection failed.'); } finally { setGhConnecting(false); } };
+  const handleGhDisconnect = () => { setGhToken(null); setGhUser(null); setUseTokenAuth(false); setTokenInput(''); setShowTokenInput(false); setTokenPermissions(null); setPushProgress(null); clearPersistedGitHubAuth(); };
+
+  const handleTokenConnect = async () => {
+    if (!tokenInput.trim()) { setGhError('Please paste a fine-grained token.'); return; }
+    setTokenConnecting(true); setGhError(null);
+    try {
+      const user = await validateFineGrainedToken(tokenInput.trim());
+      setGhToken(tokenInput.trim());
+      setGhUser(user);
+      setUseTokenAuth(true);
+      setShowTokenInput(false);
+      persistGitHubAuth(tokenInput.trim(), user, 'token');
+      // Check permissions in background
+      checkTokenPermissions(tokenInput.trim()).then(setTokenPermissions).catch(() => {});
+    } catch (e) {
+      setGhError(e instanceof Error ? e.message : 'Token validation failed.');
+    } finally {
+      setTokenConnecting(false);
+    }
+  };
+  const handlePushToGitHub = async () => { if (!ghToken) { handleGhConnect(); return; } setGhPushing(true); setGhPushResult(null); setPushProgress(null); try { const fp = files.map(f => ({ path: f.path, content: fileContents[f.path] ?? f.content })); const msg = commitMessage.trim() || 'Initial commit via RepoGen V3'; let r; if (useTokenAuth) { const repo = await createRepoWithToken(ghToken, name, description, true, orgName.trim() || undefined); r = await pushFilesWithProgress(ghToken, repo.owner, repo.name, fp, msg, setPushProgress); } else { const repo = await createRepo(ghToken, name, description, true); r = await pushFiles(ghToken, repo.owner, repo.name, fp, msg); setPushProgress({ phase: 'done', current: r.pushed, total: r.pushed, currentFile: 'Complete' }); } setGhPushResult({ success: true, url: r.url }); } catch (e: any) { setGhPushResult({ success: false, error: e.message || 'Push failed' }); } finally { setGhPushing(false); } };
 
   const ingest = (newFiles: IngestedFile[], newIssues: { severity: 'error' | 'warning'; message: string; path?: string }[] = []) => { const m = mergeFiles([...files, ...newFiles]); setFiles(m.files); setIssues([...issues, ...newIssues, ...m.issues]); if (!selectedPath && m.files[0]) setSelectedPath(m.files[0].path); setStage('signal'); };
   const analyzePaste = () => { if (!input.trim()) return; const parsed = parsePastedContent(input); ingest(parsed.files, parsed.issues); };
@@ -190,7 +246,7 @@ function App() {
           {stage === 'signal' && <Signal detected={detected} files={files} issues={issues} onPrepare={prepare} onBack={() => go('intake')} />}
           {stage === 'review' && <Review tree={tree} selectedPath={selectedPath} setSelectedPath={setSelectedPath} content={selectedContent} onChange={(c) => setFileContents(p => ({ ...p, [selectedPath]: c }))} onNext={() => go('harden')} onBack={() => go('signal')} />}
           {stage === 'harden' && <Harden name={name} setName={setName} description={description} setDescription={setDescription} findings={securityFindings} issues={issues} onShip={download} onBack={() => go('review')} />}
-          {stage === 'export' && <Export name={name} files={files} onDownload={download} onReset={() => { setFiles([]); setInput(''); setStage('intake'); }} ghUser={ghUser} ghPushing={ghPushing} ghPushResult={ghPushResult} onPushGitHub={handlePushToGitHub} onConnectGitHub={handleGhConnect} />}
+          {stage === 'export' && <Export name={name} files={files} onDownload={download} onReset={() => { setFiles([]); setInput(''); setStage('intake'); }} ghUser={ghUser} ghPushing={ghPushing} ghPushResult={ghPushResult} onPushGitHub={handlePushToGitHub} onConnectGitHub={handleGhConnect} tokenInput={tokenInput} setTokenInput={setTokenInput} showTokenInput={showTokenInput} setShowTokenInput={setShowTokenInput} tokenConnecting={tokenConnecting} onTokenConnect={handleTokenConnect} tokenPermissions={tokenPermissions} showPermissions={showPermissions} setShowPermissions={setShowPermissions} orgName={orgName} setOrgName={setOrgName} showOrgInput={showOrgInput} setShowOrgInput={setShowOrgInput} pushProgress={pushProgress} commitMessage={commitMessage} setCommitMessage={setCommitMessage} showAdvanced={showAdvanced} setShowAdvanced={setShowAdvanced} />}
         </div>
       </section>
     </main>
@@ -245,18 +301,77 @@ function Harden({ name, setName, description, setDescription, findings, issues, 
   </div>;
 }
 
-function Export({ name, files, onDownload, onReset, ghUser, ghPushing, ghPushResult, onPushGitHub, onConnectGitHub }: {
+function Export({ name, files, onDownload, onReset, ghUser, ghPushing, ghPushResult, onPushGitHub, onConnectGitHub, tokenInput, setTokenInput, showTokenInput, setShowTokenInput, tokenConnecting, onTokenConnect, tokenPermissions, showPermissions, setShowPermissions, orgName, setOrgName, showOrgInput, setShowOrgInput, pushProgress, commitMessage, setCommitMessage, showAdvanced, setShowAdvanced }: {
   name: string; files: IngestedFile[]; onDownload: () => void; onReset: () => void;
   ghUser: GitHubUser | null; ghPushing: boolean;
   ghPushResult: { success: boolean; url?: string; error?: string } | null;
   onPushGitHub: () => void; onConnectGitHub: () => void;
+  tokenInput: string; setTokenInput: (v: string) => void;
+  showTokenInput: boolean; setShowTokenInput: (v: boolean) => void;
+  tokenConnecting: boolean; onTokenConnect: () => void;
+  tokenPermissions: TokenPermissions | null; showPermissions: boolean; setShowPermissions: (v: boolean) => void;
+  orgName: string; setOrgName: (v: string) => void;
+  showOrgInput: boolean; setShowOrgInput: (v: boolean) => void;
+  pushProgress: PushProgress | null;
+  commitMessage: string; setCommitMessage: (v: string) => void;
+  showAdvanced: boolean; setShowAdvanced: (v: boolean) => void;
 }) {
+  const permChecks = tokenPermissions ? describePermissions(tokenPermissions) : [];
+  const progressPct = pushProgress && pushProgress.total > 0 ? Math.round((pushProgress.current / pushProgress.total) * 100) : 0;
+
   return <div className="panel export-panel"><span className="overline">05 / done</span><div className="export-mark"><Check size={24} /></div><h2>Your repo is ready.</h2><p>{files.length} files, organized and packaged. Download the ZIP, or connect GitHub to push directly.</p>
     <div className="export-actions">
       <button className="primary-action big" onClick={onDownload}><Download size={16} /> Download {name || 'project'}.zip</button>
       {ghUser ? (<button className="gh-push-btn" onClick={onPushGitHub} disabled={ghPushing}>{ghPushing ? <Loader2 size={15} className="spin" /> : <Github size={15} />}{ghPushing ? 'Pushing...' : `Push to ${ghUser.login}/${name}`}</button>)
-      : (<button className="gh-push-btn" onClick={onConnectGitHub}><Link2 size={15} /> Connect GitHub to push</button>)}
+      : (<>
+        {!showTokenInput ? (<>
+          <button className="gh-push-btn" onClick={onConnectGitHub}><Link2 size={15} /> Connect via OAuth</button>
+          <button className="gh-push-btn" onClick={() => setShowTokenInput(true)}><Github size={15} /> Use fine-grained token</button>
+        </>) : (
+          <div className="token-input-row">
+            <input type="password" className="token-input" placeholder="ghp_... or github_pat_..." value={tokenInput} onChange={e => setTokenInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') onTokenConnect(); }} autoFocus />
+            <button className="gh-push-btn" onClick={onTokenConnect} disabled={tokenConnecting || !tokenInput.trim()}>{tokenConnecting ? <Loader2 size={14} className="spin" /> : <Check size={14} />} Connect</button>
+            <button className="quiet-action" onClick={() => { setShowTokenInput(false); setTokenInput(''); }}>Cancel</button>
+          </div>
+        )}
+      </>)}
     </div>
+
+    {/* Permission badge */}
+    {ghUser && tokenPermissions && (<>
+      <button className="perm-toggle" onClick={() => setShowPermissions(!showPermissions)}><Shield size={13} />{showPermissions ? 'Hide permissions' : 'Token permissions'}</button>
+      {showPermissions && (<div className="perm-card">
+        {permChecks.map((c, i) => <div key={i} className={`perm-row ${c.ok ? 'ok' : 'warn'}`}><span className="perm-dot" /><span className="perm-label">{c.label}</span><span className="perm-detail">{c.detail}</span></div>)}
+      </div>)}
+    </>)}
+
+    {/* Advanced settings (org, commit message) */}
+    {ghUser && (<>
+      <button className="perm-toggle" onClick={() => setShowAdvanced(!showAdvanced)}><Code2 size={13} />{showAdvanced ? 'Hide advanced' : 'Advanced settings'}</button>
+      {showAdvanced && (<div className="advanced-card">
+        <label className="adv-label">COMMIT MESSAGE
+          <input className="adv-input" value={commitMessage} onChange={e => setCommitMessage(e.target.value)} placeholder="Initial commit via RepoGen V3" />
+        </label>
+        {!showOrgInput ? (<button className="quiet-action" onClick={() => setShowOrgInput(true)}>Create under organization</button>)
+        : (<div className="org-row">
+          <input className="adv-input org-input" value={orgName} onChange={e => setOrgName(e.target.value)} placeholder="organization-name" autoFocus />
+          <button className="quiet-action" onClick={() => { setShowOrgInput(false); setOrgName(''); }}><X size={13} /></button>
+        </div>)}
+        {orgName.trim() && <span className="adv-hint">Repo will be created under <b>{orgName.trim()}</b>/{name || 'project'}</span>}
+      </div>)}
+    </>)}
+
+    {/* Push progress */}
+    {ghPushing && pushProgress && (<div className="push-progress">
+      <div className="progress-header">
+        <span className="progress-phase">{pushProgress.phase === 'fetching' ? 'Scanning repo...' : pushProgress.phase === 'pushing' ? `Pushing files...` : pushProgress.phase === 'deleting' ? 'Cleaning up...' : 'Done!'}</span>
+        <span className="progress-count">{pushProgress.total > 0 ? `${pushProgress.current}/${pushProgress.total}` : ''}</span>
+      </div>
+      <div className="progress-bar"><div className="progress-fill" style={{ width: `${progressPct}%` }} /></div>
+      <span className="progress-file">{pushProgress.currentFile}</span>
+      {pushProgress.error && <span className="progress-error"><Triangle size={12} /> {pushProgress.error}</span>}
+    </div>)}
+
     {ghPushResult?.success && <div className="gh-success"><Check size={15} /><span>Pushed to <a href={ghPushResult.url} target="_blank" rel="noreferrer">{ghPushResult.url}</a></span></div>}
     {ghPushResult?.error && <div className="gh-error" role="alert"><Triangle size={15} /><span>{ghPushResult.error}</span></div>}
     <button className="quiet-action" onClick={onReset}>Start over</button>

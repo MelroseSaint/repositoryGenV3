@@ -332,6 +332,10 @@ footer {
 
 /* ── GitHub OAuth ── */
 .topbar-actions { display: flex; gap: 16px; align-items: center; }
+.gh-inline-error {
+  color: var(--destructive); font-family: 'JetBrains Mono', monospace; font-size: 10px;
+  letter-spacing: .03em; max-width: 260px; text-align: right;
+}
 .gh-connect-btn {
   display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px;
   border: 1px solid var(--border); border-radius: 6px; background: transparent;
@@ -363,6 +367,17 @@ footer {
 }
 .gh-push-btn:hover { background: #2c3138; border-color: var(--fg-muted); }
 .gh-push-btn:disabled { opacity: .5; cursor: wait; }
+.token-input-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; width: 100%;
+}
+.token-input {
+  flex: 1; min-width: 200px; padding: 12px 14px;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+  color: var(--fg); font-family: 'JetBrains Mono', monospace; font-size: 12px;
+  letter-spacing: .04em; outline: none; transition: border-color .15s;
+}
+.token-input:focus { border-color: var(--fg-muted); }
+.token-input::placeholder { color: var(--fg-muted); opacity: .5; }
 .gh-success, .gh-error {
   display: flex; align-items: center; gap: 8px; padding: 10px 14px;
   border-radius: 6px; font-family: 'JetBrains Mono', monospace; font-size: 11px;
@@ -371,6 +386,98 @@ footer {
 .gh-success { background: rgba(34,197,94,.08); color: var(--accent); border: 1px solid rgba(34,197,94,.2); }
 .gh-success a { color: var(--accent); }
 .gh-error { background: rgba(239,68,68,.08); color: var(--destructive); border: 1px solid rgba(239,68,68,.2); }
+
+/* ── Token Permissions ── */
+.perm-toggle {
+  display: inline-flex; align-items: center; gap: 6px; padding: 0;
+  border: 0; background: transparent; color: var(--fg-muted);
+  font-family: 'JetBrains Mono', monospace; font-size: 10px; letter-spacing: .04em;
+  margin-top: 14px; cursor: pointer; transition: color .15s;
+}
+.perm-toggle:hover { color: var(--fg); }
+.perm-card {
+  display: flex; flex-direction: column; gap: 0;
+  margin-top: 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg-surface); overflow: hidden;
+}
+.perm-row {
+  display: flex; align-items: center; gap: 10px; padding: 10px 14px;
+  border-bottom: 1px solid var(--border); font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+}
+.perm-row:last-child { border-bottom: 0; }
+.perm-row.ok { color: var(--fg); }
+.perm-row.warn { color: #eab308; }
+.perm-dot {
+  width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0;
+}
+.perm-row.ok .perm-dot { background: var(--accent); }
+.perm-row.warn .perm-dot { background: #eab308; }
+.perm-label { font-weight: 500; min-width: 110px; }
+.perm-detail { color: var(--fg-muted); font-size: 10px; }
+
+/* ── Advanced Settings ── */
+.advanced-card {
+  margin-top: 10px; padding: 16px; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--bg-surface);
+  display: flex; flex-direction: column; gap: 12px;
+}
+.adv-label {
+  font-family: 'JetBrains Mono', monospace; font-size: 10px;
+  letter-spacing: .08em; color: var(--fg-muted); text-transform: uppercase;
+}
+.adv-input {
+  display: block; width: 100%; margin-top: 8px; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg); color: var(--fg);
+  font-family: 'JetBrains Mono', monospace; font-size: 12px;
+  letter-spacing: .03em; outline: none; transition: border-color .15s;
+}
+.adv-input:focus { border-color: var(--accent); }
+.adv-input::placeholder { color: var(--fg-muted); opacity: .4; }
+.org-row { display: flex; gap: 8px; align-items: center; }
+.org-input { flex: 1; }
+.adv-hint {
+  font-family: 'JetBrains Mono', monospace; font-size: 10px;
+  color: var(--fg-muted);
+}
+.adv-hint b { color: var(--accent); }
+
+/* ── Push Progress ── */
+.push-progress {
+  margin-top: 14px; padding: 14px;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg-surface);
+}
+.progress-header {
+  display: flex; justify-content: space-between; align-items: center;
+  margin-bottom: 10px;
+}
+.progress-phase {
+  font-family: 'JetBrains Mono', monospace; font-size: 11px;
+  color: var(--fg); font-weight: 500;
+}
+.progress-count {
+  font-family: 'JetBrains Mono', monospace; font-size: 10px;
+  color: var(--fg-muted);
+}
+.progress-bar {
+  width: 100%; height: 4px; border-radius: 2px;
+  background: var(--border); overflow: hidden;
+}
+.progress-fill {
+  height: 100%; border-radius: 2px;
+  background: var(--accent); transition: width .3s ease;
+}
+.progress-file {
+  display: block; margin-top: 8px;
+  font-family: 'JetBrains Mono', monospace; font-size: 10px;
+  color: var(--fg-muted); word-break: break-all;
+}
+.progress-error {
+  display: flex; align-items: center; gap: 5px; margin-top: 6px;
+  color: var(--destructive); font-family: 'JetBrains Mono', monospace; font-size: 10px;
+}
 
 /* ── Responsive ── */
 @media (max-width: 900px) {
