@@ -1,6 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import { randomBytes } from 'crypto';
+import 'dotenv/config';
 
 const app = express();
 app.use(cors({ origin: true, credentials: true }));
@@ -26,6 +27,7 @@ app.get('/api/auth/github', (_req, res) => {
 // ── OAuth callback — exchange code for token ──
 app.get('/api/auth/callback', async (req, res) => {
   const { code, state } = req.query;
+  if (!CLIENT_ID || !CLIENT_SECRET) return res.status(503).send('GitHub OAuth is not configured on this server.');
   if (!code || !state) return res.status(400).send('Missing code or state');
   if (!sessions.has(state)) return res.status(400).send('Invalid state');
 
@@ -38,8 +40,9 @@ app.get('/api/auth/callback', async (req, res) => {
     const data = await tokenRes.json();
     if (data.error) return res.status(400).send(data.error_description || data.error);
 
+    if (!data.access_token) return res.status(400).send('GitHub did not return an access token.');
     sessions.set(state, { ...sessions.get(state), token: data.access_token });
-    res.redirect(`${FRONTEND_URL}?github_connected=1&state=${state}`);
+    res.redirect(`${FRONTEND_URL}?github_connected=1&state=${encodeURIComponent(state)}`);
   } catch (err) {
     res.status(500).send('Token exchange failed');
   }
@@ -93,6 +96,8 @@ app.post('/api/github/push', async (req, res) => {
   const token = req.headers.authorization?.replace('Bearer ', '');
   if (!token) return res.status(401).json({ error: 'No token' });
   const { owner, repo, files, message } = req.body;
+  if (!owner || !repo || !Array.isArray(files) || files.length === 0) return res.status(400).json({ error: 'Owner, repository, and at least one file are required.' });
+  if (files.some(file => !file || typeof file.path !== 'string' || typeof file.content !== 'string' || file.path.startsWith('/') || file.path.split('/').includes('..'))) return res.status(400).json({ error: 'Invalid file path or content.' });
   const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
 
   try {
@@ -113,7 +118,7 @@ app.post('/api/github/push', async (req, res) => {
     // Create/update each file
     let pushed = 0;
     for (const file of files) {
-      const content = btoa(unescape(encodeURIComponent(file.content)));
+      const content = Buffer.from(file.content, 'utf8').toString('base64');
       const body = { message: message || 'Add files via RepoGen V3', content, branch: 'main' };
       if (existing[file.path]) body.sha = existing[file.path];
       const r = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${file.path}`, {
@@ -126,6 +131,7 @@ app.post('/api/github/push', async (req, res) => {
 
     // Delete files not in the new set
     for (const [path, sha] of Object.entries(existing)) {
+      if (path === '.gitignore') continue;
       await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${path}`, {
         method: 'DELETE', headers, body: JSON.stringify({ message: message || 'Remove files via RepoGen V3', sha, branch: 'main' }),
       });

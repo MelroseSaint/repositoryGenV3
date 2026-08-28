@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import JSZip from 'jszip';
 import { ArrowDown, Box, Check, ChevronRight, Code2, Download, FileCode2, Folder, Github, Link2, Loader2, LogOut, UploadCloud, Triangle } from 'lucide-react';
 import { detectStackLocally, IngestedFile, mergeFiles, parsePastedContent, scaffoldFiles, toFileTree } from './services/ingestion';
@@ -131,6 +131,7 @@ function App() {
   const [ghConnecting, setGhConnecting] = useState(false);
   const [ghPushing, setGhPushing] = useState(false);
   const [ghPushResult, setGhPushResult] = useState<{ success: boolean; url?: string; error?: string } | null>(null);
+  const [ghError, setGhError] = useState<string | null>(null);
 
   const detected = useMemo(() => detectStackLocally(files), [files]);
   const tree = useMemo(() => toFileTree(files), [files]);
@@ -146,13 +147,13 @@ function App() {
     }
   }, []);
 
-  const handleGhConnect = async () => { setGhConnecting(true); try { const { state } = await connectGitHub(); const token = await getToken(state); if (token) { setGhToken(token); setGhUser(await getGitHubUser(token)); } } catch (e) { console.error(e); } finally { setGhConnecting(false); } };
+  const handleGhConnect = async () => { setGhConnecting(true); setGhError(null); try { const { state } = await connectGitHub(); const token = await getToken(state); if (!token) throw new Error('GitHub authorization did not return a token.'); const user = await getGitHubUser(token); if (!user) throw new Error('GitHub authorization succeeded, but the account could not be loaded.'); setGhToken(token); setGhUser(user); } catch (e) { setGhError(e instanceof Error ? e.message : 'GitHub connection failed.'); } finally { setGhConnecting(false); } };
   const handleGhDisconnect = () => { setGhToken(null); setGhUser(null); };
   const handlePushToGitHub = async () => { if (!ghToken) { handleGhConnect(); return; } setGhPushing(true); setGhPushResult(null); try { const fp = files.map(f => ({ path: f.path, content: fileContents[f.path] ?? f.content })); const repo = await createRepo(ghToken, name, description, true); const r = await pushFiles(ghToken, repo.owner, repo.name, fp, 'Initial commit via RepoGen V3'); setGhPushResult({ success: true, url: r.url }); } catch (e: any) { setGhPushResult({ success: false, error: e.message || 'Push failed' }); } finally { setGhPushing(false); } };
 
-  const ingest = (newFiles: IngestedFile[], newIssues = issues) => { const m = mergeFiles([...files, ...newFiles]); setFiles(m.files); setIssues([...newIssues, ...m.issues]); if (!selectedPath && m.files[0]) setSelectedPath(m.files[0].path); setStage('signal'); };
-  const analyzePaste = () => { if (!input.trim()) return; ingest(parsePastedContent(input).files, parsePastedContent(input).issues); };
-  const handleUpload = async (event: React.ChangeEvent<HTMLInputElement>) => { const up: IngestedFile[] = []; for (const f of [...(event.target.files || [])]) { if (f.name.toLowerCase().endsWith('.zip')) { try { const z = await JSZip.loadAsync(await f.arrayBuffer()); for (const e of Object.values(z.files)) { if (!e.dir) up.push({ path: e.name.replace(/^[^/]+\//, ''), content: await e.async('text'), source: 'archive' }); } } catch { setIssues(prev => [...prev, { severity: 'error', message: `Could not read ${f.name} as a ZIP archive.` }]); } } else { up.push({ path: f.webkitRelativePath || f.name, content: await f.text(), source: 'upload' }); } } ingest(up); };
+  const ingest = (newFiles: IngestedFile[], newIssues: { severity: 'error' | 'warning'; message: string; path?: string }[] = []) => { const m = mergeFiles([...files, ...newFiles]); setFiles(m.files); setIssues([...issues, ...newIssues, ...m.issues]); if (!selectedPath && m.files[0]) setSelectedPath(m.files[0].path); setStage('signal'); };
+  const analyzePaste = () => { if (!input.trim()) return; const parsed = parsePastedContent(input); ingest(parsed.files, parsed.issues); };
+  const handleUpload = async (event: ChangeEvent<HTMLInputElement>) => { const up: IngestedFile[] = []; const uploadIssues: { severity: 'error' | 'warning'; message: string; path?: string }[] = []; for (const f of [...(event.target.files || [])]) { if (f.name.toLowerCase().endsWith('.zip')) { try { const z = await JSZip.loadAsync(await f.arrayBuffer()); for (const e of Object.values(z.files)) { if (!e.dir) up.push({ path: e.name, content: await e.async('text'), source: 'archive' }); } } catch { uploadIssues.push({ severity: 'error', message: `Could not read ${f.name} as a ZIP archive.` }); } } else { try { up.push({ path: f.webkitRelativePath || f.name, content: await f.text(), source: 'upload' }); } catch { uploadIssues.push({ severity: 'error', message: `Could not read ${f.name}.` }); } } } ingest(up, uploadIssues); event.target.value = ''; };
   const prepare = () => { const p = scaffoldFiles(name, description, detected, [...files]); const m = mergeFiles(p); setFiles(m.files); setIssues([...issues, ...m.issues]); setStage('review'); if (!selectedPath && m.files[0]) setSelectedPath(m.files[0].path); };
   const download = async () => { const z = new JSZip(); files.forEach(f => z.file(f.path, fileContents[f.path] ?? f.content)); z.file('REPOGEN_REPORT.md', `# RepoGen V3 report\n\n- Stack: ${detected.language} / ${detected.framework}\n- Files: ${files.length}\n- Security findings: ${securityFindings.length}\n`); const b = await z.generateAsync({ type: 'blob' }); const u = URL.createObjectURL(b); const a = document.createElement('a'); a.href = u; a.download = `${name || 'project'}.zip`; a.click(); URL.revokeObjectURL(u); setStage('export'); };
   const go = (next: Stage) => setStage(next);
@@ -163,6 +164,7 @@ function App() {
       <a className="brand" href="#top"><span className="brand-mark"><Box size={14} /></span><span>REPOGEN <b>V3</b></span></a>
       <div className="topbar-note"><span className="live-dot" /> BROWSER-LOCAL</div>
       <div className="topbar-actions">
+        {ghError && <span className="gh-inline-error" role="alert">{ghError}</span>}
         {ghUser ? (<div className="gh-user-badge"><img src={ghUser.avatar_url} alt={ghUser.login} className="gh-avatar" /><span className="gh-login">{ghUser.login}</span><button className="gh-disconnect" onClick={handleGhDisconnect} title="Disconnect"><LogOut size={13} /></button></div>)
         : (<button className="gh-connect-btn" onClick={handleGhConnect} disabled={ghConnecting}>{ghConnecting ? <Loader2 size={14} className="spin" /> : <Github size={14} />}{ghConnecting ? 'Connecting...' : 'Connect GitHub'}</button>)}
         <a className="github-link" href="https://github.com/MelroseSaint/repositoryGenV3" target="_blank" rel="noreferrer"><Github size={15} /> Source</a>
@@ -196,7 +198,7 @@ function App() {
   </div>;
 }
 
-function Intake({ input, setInput, onAnalyze, onUpload }: { input: string; setInput: (v: string) => void; onAnalyze: () => void; onUpload: (e: React.ChangeEvent<HTMLInputElement>) => void }) {
+function Intake({ input, setInput, onAnalyze, onUpload }: { input: string; setInput: (v: string) => void; onAnalyze: () => void; onUpload: (e: ChangeEvent<HTMLInputElement>) => void }) {
   const r1 = useReveal(); const r2 = useReveal(); const r3 = useReveal();
   return <div className="panel intake-panel">
     <div ref={r1} className="reveal panel-heading"><div><span className="overline">01 / input</span><h2>Paste or upload your code.</h2></div><span className="panel-index">PASTE · UPLOAD · ZIP</span></div>
@@ -218,7 +220,7 @@ function Signal({ detected, files, issues, onPrepare, onBack }: { detected: Retu
   </div>;
 }
 
-function renderTree(nodes: ReturnType<typeof toFileTree>, selected: string, setSelected: (p: string) => void, depth = 0): JSX.Element { return <>{nodes.map(node => <div key={node.id}><button className={`tree-row ${node.id === selected ? 'selected' : ''}`} style={{ paddingLeft: 14 + depth * 16 }} onClick={() => node.type === 'file' && setSelected(node.id)}>{node.type === 'folder' ? <Folder size={13} /> : <FileCode2 size={13} />}<span>{node.name}</span></button>{node.children && renderTree(node.children, selected, setSelected, depth + 1)}</div>)}</>; }
+function renderTree(nodes: ReturnType<typeof toFileTree>, selected: string, setSelected: (p: string) => void, depth = 0): ReactNode { return <>{nodes.map(node => <div key={node.id}><button className={`tree-row ${node.id === selected ? 'selected' : ''}`} style={{ paddingLeft: 14 + depth * 16 }} onClick={() => node.type === 'file' && setSelected(node.id)}>{node.type === 'folder' ? <Folder size={13} /> : <FileCode2 size={13} />}<span>{node.name}</span></button>{node.children && renderTree(node.children, selected, setSelected, depth + 1)}</div>)}</>; }
 
 function Review({ tree, selectedPath, setSelectedPath, content, onChange, onNext, onBack }: { tree: ReturnType<typeof toFileTree>; selectedPath: string; setSelectedPath: (p: string) => void; content: string; onChange: (v: string) => void; onNext: () => void; onBack: () => void }) {
   return <div className="panel">
@@ -256,7 +258,7 @@ function Export({ name, files, onDownload, onReset, ghUser, ghPushing, ghPushRes
       : (<button className="gh-push-btn" onClick={onConnectGitHub}><Link2 size={15} /> Connect GitHub to push</button>)}
     </div>
     {ghPushResult?.success && <div className="gh-success"><Check size={15} /><span>Pushed to <a href={ghPushResult.url} target="_blank" rel="noreferrer">{ghPushResult.url}</a></span></div>}
-    {ghPushResult?.error && <div className="gh-error"><Triangle size={15} /><span>{ghPushResult.error}</span></div>}
+    {ghPushResult?.error && <div className="gh-error" role="alert"><Triangle size={15} /><span>{ghPushResult.error}</span></div>}
     <button className="quiet-action" onClick={onReset}>Start over</button>
   </div>;
 }

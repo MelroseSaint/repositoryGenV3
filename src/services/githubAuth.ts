@@ -1,4 +1,4 @@
-const API = '';  // Same origin via Vite proxy
+const API = ''; // Same-origin API; Vite proxies /api in development
 
 export interface GitHubUser {
   login: string;
@@ -23,13 +23,16 @@ export function connectGitHub(): Promise<{ state: string }> {
   return new Promise(async (resolve, reject) => {
     try {
       const res = await fetch(`${API}/api/auth/github`);
-      const data = await res.json();
-      if (data.error) throw new Error(data.error);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.error) throw new Error(data.error || 'GitHub connection is unavailable. Start the API server first.');
 
       const popup = window.open(data.url, 'github-oauth', 'width=600,height=700');
+      if (!popup) throw new Error('The GitHub window was blocked. Allow pop-ups for this site and try again.');
+      const startedAt = Date.now();
       const poll = setInterval(() => {
         try {
-          if (!popup || popup.closed) { clearInterval(poll); reject(new Error('Popup closed')); return; }
+          if (!popup || popup.closed) { clearInterval(poll); reject(new Error('GitHub sign-in was cancelled.')); return; }
+          if (Date.now() - startedAt > 5 * 60 * 1000) { clearInterval(poll); popup.close(); reject(new Error('GitHub sign-in timed out.')); return; }
           const url = popup.location?.href;
           if (url?.includes('github_connected=1')) {
             clearInterval(poll);
@@ -37,9 +40,9 @@ export function connectGitHub(): Promise<{ state: string }> {
             popup.close();
             resolve({ state: params.get('state') || data.state });
           }
-        } catch { /* cross-origin while on github.com */ }
+        } catch { /* Cross-origin access is expected while GitHub is open. */ }
       }, 500);
-    } catch (err) { reject(err); }
+    } catch (err) { reject(err instanceof Error ? err : new Error('GitHub connection failed.')); }
   });
 }
 
