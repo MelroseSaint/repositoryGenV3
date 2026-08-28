@@ -17,6 +17,58 @@ No server. No account. Everything runs locally in your browser.
 
 ---
 
+## Screenshots
+
+| Step | What you see |
+|------|-------------|
+| **01 — Intake** | Paste code from any AI, or drop files and ZIPs |
+| **02 — Detect** | Language, framework, and project type detected locally |
+| **03 — Review** | Editable file tree with auto-generated boilerplate |
+| **04 — Configure** | Name the repo, review security warnings |
+| **05 — Ship** | Download ZIP or push to GitHub via OAuth |
+
+<div align="center">
+
+![Intake — paste your code](docs/screenshots/01-intake.png)
+
+*Stage 1: Paste code from Gemini, ChatGPT, or any source — or drop files and ZIPs.*
+
+</div>
+
+<div align="center">
+
+![Detect — what we picked up](docs/screenshots/02-detect.png)
+
+*Stage 2: Stack detected automatically — TypeScript, React, frontend, with confidence score.*
+
+</div>
+
+<div align="center">
+
+![Review — check the structure](docs/screenshots/03-review.png)
+
+*Stage 3: File tree with editable source preview. Boilerplate generated automatically.*
+
+</div>
+
+<div align="center">
+
+![Configure — name and review warnings](docs/screenshots/04-configure.png)
+
+*Stage 4: Name the repo, review security checks. All clean — ready to ship.*
+
+</div>
+
+<div align="center">
+
+![Ship — your repo is ready](docs/screenshots/05-ship.png)
+
+*Stage 5: Download the ZIP, or connect GitHub and push directly.*
+
+</div>
+
+---
+
 ## What it does
 
 1. **Paste** code from ChatGPT, Gemini, Claude, or any source
