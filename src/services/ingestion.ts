@@ -104,19 +104,61 @@ export const parsePastedContent = (input: string): IngestionResult => {
   const fence = /```([\w+#.-]*)\s*\n([\s\S]*?)```/g;
   let match: RegExpExecArray | null;
   while ((match = fence.exec(input))) {
-    const before = input.slice(Math.max(0, match.index - 200), match.index);
     const language = match[1].toLowerCase();
 
-    // Look for filename in context: "File: path", "filename: path", or standalone path on previous line
-    const pathMatch = before.match(
-      /(?:file|filename|path|src|source)\s*[:=]\s*[`"']?([\w./-]+\.[\w]+)/i
-    ) || before.match(
-      /(?:^|\n)\s*([\w./-]+\.(?:ts|tsx|js|jsx|py|go|rs|java|html|css|json|md|yml|yaml|toml|sh|c|cpp|h))\s*$/i
-    );
+    // Extract only the lines immediately before this fence (last 10 lines max)
+    // to avoid picking up filenames from earlier code blocks.
+    const before = input.slice(0, match.index);
+    const beforeLines = before.split('\n');
+    const recentLines = beforeLines.slice(-10).join('\n');
+
+    // Try each path-detection pattern, returning the LAST match (most recent reference)
+    let detectedPath: string | null = null;
+
+    // Pattern 1: Markdown heading — ## `path`, ## path, **path**, - `path`
+    // Extract heading lines, then strip formatting to get the path
+    const headingLineRe = /(?:^|\n)\s*(?:#{1,6}\s+|\*\*|[-*]\s+)(.+?)\s*(?:\n|$)/gim;
+    const headingMatches = [...recentLines.matchAll(headingLineRe)];
+    // Process in reverse (most recent first), take first valid path
+    for (let i = headingMatches.length - 1; i >= 0 && !detectedPath; i--) {
+      const raw = headingMatches[i][1].trim();
+      // Strip wrapping backticks, asterisks, quotes
+      const cleaned = raw.replace(/^[`"']+|[`"']+$/g, '').replace(/^\*+|\*+$/g, '').trim();
+      // Must look like a file path and not be already extracted
+      if (usedPaths.has(cleaned)) continue;
+      // Has an extension OR is a known extensionless file
+      if (/^[\w][\w./-]*\.[\w]+$/.test(cleaned) ||
+          /^[A-Z][a-z]+(?:File|file|\.lock|config)$/.test(cleaned) ||
+          /^(?:Dockerfile|Makefile|Gemfile|Procfile|Vagrantfile|CMakeLists\.txt|\.env|\.gitignore|\.dockerignore|\.editorconfig|LICENSE|CONTRIBUTING|SECURITY)$/i.test(cleaned)) {
+        detectedPath = cleaned;
+      }
+    }
+
+    // Pattern 2: Explicit label — File: path, Filename: path, etc.
+    if (!detectedPath) {
+      const labelMatches = [...recentLines.matchAll(
+        /(?:file|filename|path|src|source|module)\s*[:=]\s*[`"']?([\w./-]+\.[\w]+)/gi
+      )];
+      for (let i = labelMatches.length - 1; i >= 0 && !detectedPath; i--) {
+        const p = labelMatches[i][1];
+        if (!usedPaths.has(p)) detectedPath = p;
+      }
+    }
+
+    // Pattern 3: Standalone path on its own line (just a filename with extension)
+    if (!detectedPath) {
+      const standaloneMatches = [...recentLines.matchAll(
+        /(?:^|\n)\s*([\w./-]+\.(?:ts|tsx|js|jsx|py|go|rs|java|html|css|json|md|yml|yaml|toml|sh|c|cpp|h|dart|php|rb|swift|kt))\s*(?:\n|$)/gim
+      )];
+      for (let i = standaloneMatches.length - 1; i >= 0 && !detectedPath; i--) {
+        const p = standaloneMatches[i][1];
+        if (!usedPaths.has(p)) detectedPath = p;
+      }
+    }
 
     let path: string;
-    if (pathMatch?.[1]) {
-      path = pathMatch[1];
+    if (detectedPath) {
+      path = detectedPath;
     } else {
       // Infer extension from language tag
       const extMap: Record<string, string> = {
@@ -151,21 +193,38 @@ export const parsePastedContent = (input: string): IngestionResult => {
       }
     }
 
-    // If we found a directory listing but no code content alongside it, this is just a tree view
-    // We'll use it as metadata but not create files from it
-    if (treeLines.length >= 3) {
-      // Check if there's actual code content after the tree
-      const afterTree = input.slice(input.indexOf(treeLines[treeLines.length - 1]) + treeLines[treeLines.length - 1].length);
-      if (looksLikeCode(afterTree)) {
-        // Tree followed by code — extract the code
-        for (const line of treeLines) {
-          const p = cleanTreePath(line);
-          if (p && CODE_FILE_EXTENSIONS.test(p)) {
-            // Try to find content for this file in the rest of the input
-            const contentMatch = afterTree.match(new RegExp(`(?:${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^\\n]*\\n)([\\s\\S]*?)(?=\\n(?:[│├└]|$))`));
-            if (contentMatch?.[1]) {
-              addFile(p, contentMatch[1]);
-            }
+    if (treeLines.length >= 2) {
+      // Collect all file paths from the tree
+      const treeFilePaths: string[] = [];
+      for (const line of treeLines) {
+        const p = cleanTreePath(line);
+        if (p && CODE_FILE_EXTENSIONS.test(p)) {
+          treeFilePaths.push(p);
+        }
+      }
+
+      if (treeFilePaths.length > 0) {
+        // Try to find code content for each file in the rest of the input
+        const afterTreeStart = input.indexOf(treeLines[treeLines.length - 1]) + treeLines[treeLines.length - 1].length;
+        const afterTree = input.slice(afterTreeStart);
+
+        let foundCode = false;
+        for (const filePath of treeFilePaths) {
+          // Try to find content for this file in the remaining input
+          const escapedPath = filePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const contentMatch = afterTree.match(
+            new RegExp(`(?:${escapedPath}[^\\n]*\\n)([\\s\\S]*?)(?=\\n(?:[│├└]|$)|\\n\\n[\\s\\S]*?(?:\\n(?:[│├└]|$)|$))`)
+          );
+          if (contentMatch?.[1]?.trim()) {
+            addFile(filePath, contentMatch[1]);
+            foundCode = true;
+          }
+        }
+
+        // If no code was found alongside the tree, create empty placeholder files
+        if (!foundCode) {
+          for (const filePath of treeFilePaths) {
+            addFile(filePath, '');
           }
         }
       }
