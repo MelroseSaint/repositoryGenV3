@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode 
 import JSZip from 'jszip';
 import { ArrowDown, Box, Check, ChevronRight, Code2, Download, FileCode2, Folder, Github, Link2, Loader2, LogOut, Shield, UploadCloud, Triangle, X } from 'lucide-react';
 import { detectStackLocally, IngestedFile, mergeFiles, parsePastedContent, scaffoldFiles, toFileTree } from './services/ingestion';
-import { connectGitHub, getToken, getGitHubUser, createRepo, pushFiles, GitHubUser, validateFineGrainedToken, createRepoWithToken, pushFilesWithProgress, checkTokenPermissions, describePermissions, persistGitHubAuth, loadPersistedGitHubAuth, clearPersistedGitHubAuth, TokenPermissions, PushProgress } from './services/githubAuth';
+import { connectGitHub, getToken, getGitHubUser, createRepo, pushFiles, GitHubUser, validateFineGrainedToken, createRepoWithToken, pushFilesWithProgress, checkTokenPermissions, assertPushPermissions, describePermissions, persistGitHubAuth, loadPersistedGitHubAuth, clearPersistedGitHubAuth, TokenPermissions, PushProgress } from './services/githubAuth';
 
 /* ── Scroll reveal ── */
 function useReveal() {
@@ -205,7 +205,7 @@ function App() {
       setTokenConnecting(false);
     }
   };
-  const handlePushToGitHub = async () => { if (!ghToken) { handleGhConnect(); return; } setGhPushing(true); setGhPushResult(null); setPushProgress(null); try { const fp = files.map(f => ({ path: f.path, content: fileContents[f.path] ?? f.content })); const msg = commitMessage.trim() || 'Initial commit via RepoGen V3'; let r; if (useTokenAuth) { const repo = await createRepoWithToken(ghToken, name, description, true, orgName.trim() || undefined); r = await pushFilesWithProgress(ghToken, repo.owner, repo.name, fp, msg, setPushProgress); } else { const repo = await createRepo(ghToken, name, description, true); r = await pushFiles(ghToken, repo.owner, repo.name, fp, msg); setPushProgress({ phase: 'done', current: r.pushed, total: r.pushed, currentFile: 'Complete' }); } setGhPushResult({ success: true, url: r.url }); } catch (e: any) { setGhPushResult({ success: false, error: e.message || 'Push failed' }); } finally { setGhPushing(false); } };
+  const handlePushToGitHub = async () => { if (!ghToken) { handleGhConnect(); return; } setGhPushing(true); setGhPushResult(null); setPushProgress(null); try { const fp = files.map(f => ({ path: f.path, content: fileContents[f.path] ?? f.content })); const msg = commitMessage.trim() || 'Initial commit via RepoGen V3'; let r; if (useTokenAuth) { await assertPushPermissions(ghToken, !!orgName.trim()); const repo = await createRepoWithToken(ghToken, name, description, true, orgName.trim() || undefined); r = await pushFilesWithProgress(ghToken, repo.owner, repo.name, fp, msg, setPushProgress); } else { const repo = await createRepo(ghToken, name, description, true); r = await pushFiles(ghToken, repo.owner, repo.name, fp, msg); setPushProgress({ phase: 'done', current: r.pushed, total: r.pushed, currentFile: 'Complete' }); } setGhPushResult({ success: true, url: r.url }); } catch (e: any) { setGhPushResult({ success: false, error: e.message || 'Push failed' }); } finally { setGhPushing(false); } };
 
   const ingest = (newFiles: IngestedFile[], newIssues: { severity: 'error' | 'warning'; message: string; path?: string }[] = []) => { const m = mergeFiles([...files, ...newFiles]); setFiles(m.files); setIssues([...issues, ...newIssues, ...m.issues]); if (!selectedPath && m.files[0]) setSelectedPath(m.files[0].path); setStage('signal'); };
   const analyzePaste = () => { if (!input.trim()) return; const parsed = parsePastedContent(input); ingest(parsed.files, parsed.issues); };
@@ -349,10 +349,20 @@ function Export({ name, files, onDownload, onReset, ghUser, ghPushing, ghPushRes
     </div>
 
     {/* Permission badge */}
-    {ghUser && tokenPermissions && (<>
+    {ghUser && (<>
       <button className="perm-toggle" onClick={() => setShowPermissions(!showPermissions)}><Shield size={13} />{showPermissions ? 'Hide permissions' : 'Token permissions'}</button>
       {showPermissions && (<div className="perm-card">
-        {permChecks.map((c, i) => <div key={i} className={`perm-row ${c.ok ? 'ok' : 'warn'}`}><span className="perm-dot" /><span className="perm-label">{c.label}</span><span className="perm-detail">{c.detail}</span></div>)}
+        {permChecks.length > 0 ? permChecks.map((c, i) => <div key={i} className={`perm-row ${c.ok ? 'ok' : 'warn'}`}><span className="perm-dot" /><span className="perm-label">{c.label}</span><span className="perm-detail">{c.detail}</span></div>)
+        : <div className="perm-row warn"><span className="perm-dot" /><span className="perm-label">Checking...</span><span className="perm-detail">Probing token permissions...</span></div>}
+        {tokenPermissions && !tokenPermissions.scopes.length && tokenPermissions.contents !== 'write' && (<div className="perm-requirements">
+          <div className="perm-req-title">Required permissions to push:</div>
+          <div className="perm-req-list">
+            <span className="perm-req-item ok">✓ Metadata → Read-only</span>
+            <span className="perm-req-item missing">✗ Contents → Read and Write</span>
+            {orgName.trim() && <span className="perm-req-item missing">✗ Organization → Admin:org (for creating under {orgName.trim()})</span>}
+          </div>
+          <div className="perm-req-link">Edit token at <a href="https://github.com/settings/personal-access-tokens" target="_blank" rel="noreferrer">github.com/settings/personal-access-tokens</a></div>
+        </div>)}
       </div>)}
     </>)}
 
@@ -384,7 +394,7 @@ function Export({ name, files, onDownload, onReset, ghUser, ghPushing, ghPushRes
     </div>)}
 
     {ghPushResult?.success && <div className="gh-success"><Check size={15} /><span>Pushed to <a href={ghPushResult.url} target="_blank" rel="noreferrer">{ghPushResult.url}</a></span></div>}
-    {ghPushResult?.error && <div className="gh-error" role="alert"><Triangle size={15} /><span>{ghPushResult.error}</span></div>}
+    {ghPushResult?.error && <div className="gh-error" role="alert"><Triangle size={15} /><span style={{whiteSpace:'pre-line'}}>{ghPushResult.error}</span></div>}
     <button className="quiet-action" onClick={onReset}>Start over</button>
   </div>;
 }

@@ -212,50 +212,57 @@ export async function checkTokenPermissions(token: string): Promise<TokenPermiss
     if (r.ok) result.metadata = 'read';
   } catch { /* ignore */ }
 
-  // Check contents: try reading the user's first repo
+  // Check contents — try listing repos for read, then probe write via a harmless API call
   try {
     const r = await fetch(`${GITHUB_API}/user/repos?per_page=1&sort=updated`, { headers });
     if (r.ok) {
       const repos = await r.json();
       if (repos.length > 0) {
         result.contents = 'read';
-        // Test write by doing a dry-run HEAD on a file (won't modify anything)
+        // Test write by attempting to get repo collaboration invite endpoint
+        // A 404 means the token can see the repo but the endpoint doesn't exist (write OK)
+        // A 403/401 means the token lacks write
         const repo = repos[0];
-        const wr = await fetch(`${GITHUB_API}/repos/${repo.full_name}/contents/.github`, { headers });
-        if (wr.ok || wr.status === 404) {
-          // 404 means the dir doesn't exist but token has access to the repo
-          result.contents = 'write';
-        }
+        const wr = await fetch(`${GITHUB_API}/repos/${repo.full_name}/invitations`, { headers });
+        // invitations endpoint: 200 = owner (has write), 404 = not owner but has read
+        // We can't reliably tell, so fall through to the create-repo test below
+        if (wr.ok) result.contents = 'write';
       }
     } else if (r.status === 403 || r.status === 401) {
-      // Token might be scoped to specific repos only
       result.repositorySelection = 'selected';
     }
   } catch { /* ignore */ }
 
-  // Check administration
-  try {
-    const r = await fetch(`${GITHUB_API}/user`, { headers });
-    if (r.ok) {
-      const data = await r.json();
-      if (data.site_admin) result.administration = 'read';
-    }
-  } catch { /* ignore */ }
-
-  // For fine-grained tokens, check the token's own metadata
-  if (isFG) {
+  // For fine-grained tokens, test actual write capability by creating a temporary repo
+  if (isFG && result.contents !== 'write') {
+    const testRepoName = `__repogen_perm_test_${Date.now()}`;
     try {
-      const r = await fetch(`${GITHUB_API}/user`, {
-        headers: { ...headers, Accept: 'application/vnd.github+json' },
+      const testRes = await fetch(`${GITHUB_API}/user/repos`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: testRepoName, private: true, auto_init: false }),
       });
-      if (r.ok) {
-        const data = await r.json();
-        // Fine-grained tokens have limited scope info from /user
-        if (data.plan) result.administration = 'read';
+      if (testRes.ok) {
+        result.contents = 'write';
+        // Clean up: delete the test repo
+        const created = await testRes.json();
+        await fetch(`${GITHUB_API}/repos/${created.full_name}`, { method: 'DELETE', headers });
+      } else {
+        // 403 = lacks Contents:write or Administration:write for repo creation
+        // 422 = repo name already taken (means write is allowed)
+        const body = await testRes.json().catch(() => ({}));
+        const msg = body?.message || '';
+        if (testRes.status === 422 || msg.includes('already exists')) {
+          result.contents = 'write';
+        } else if (testRes.status === 403) {
+          result.contents = 'none';
+        }
       }
     } catch { /* ignore */ }
-  } else {
-    // Classic PAT: extract scopes from response headers
+  }
+
+  // Classic PAT: extract scopes from response headers
+  if (!isFG) {
     try {
       const r = await fetch(`${GITHUB_API}/user`, { headers });
       const scopeHeader = r.headers.get('x-oauth-scopes') || '';
@@ -268,6 +275,33 @@ export async function checkTokenPermissions(token: string): Promise<TokenPermiss
   return result;
 }
 
+/** Check if token has sufficient permissions to push. Throws with actionable message if not. */
+export async function assertPushPermissions(token: string, isOrg: boolean): Promise<void> {
+  const perms = await checkTokenPermissions(token);
+  const missing: string[] = [];
+  if (perms.metadata !== 'read') missing.push('Metadata (read)');
+  if (perms.contents !== 'write') missing.push('Contents (read/write)');
+  if (isOrg) missing.push('Organization → Admin:org (read/write) for creating repos');
+
+  if (missing.length > 0) {
+    const link = isFineGrainedToken(token)
+      ? 'https://github.com/settings/personal-access-tokens'
+      : 'https://github.com/settings/tokens';
+    throw new Error(
+      `Token is missing required permissions:\n\n` +
+      `• ${missing.join('\n• ')}\n\n` +
+      `To fix this:\n` +
+      `1. Go to ${link}\n` +
+      `2. Edit your token\n` +
+      `3. Under "Repository permissions", grant:\n` +
+      `   • Contents → Read and Write\n` +
+      `   • Metadata → Read-only\n` +
+      (isOrg ? `4. Under "Organization permissions", grant:\n   • Administration → Read and Write\n` : '') +
+      `5. Save and try again`
+    );
+  }
+}
+
 /** Return a human-readable summary of the token permissions */
 export function describePermissions(p: TokenPermissions): { label: string; ok: boolean; detail: string }[] {
   const items: { label: string; ok: boolean; detail: string }[] = [];
@@ -275,13 +309,14 @@ export function describePermissions(p: TokenPermissions): { label: string; ok: b
   items.push({
     label: 'Metadata',
     ok: p.metadata === 'read',
-    detail: p.metadata === 'read' ? 'Read access verified' : 'Missing — token cannot authenticate',
+    detail: p.metadata === 'read' ? 'Read access verified ✓'
+      : 'Missing — token cannot authenticate',
   });
 
   items.push({
     label: 'Contents',
     ok: p.contents === 'write',
-    detail: p.contents === 'write' ? 'Read + write access verified'
+    detail: p.contents === 'write' ? 'Read + write access verified ✓'
       : p.contents === 'read' ? 'Read-only — cannot push files'
         : 'Missing — cannot access repository contents',
   });
@@ -289,7 +324,7 @@ export function describePermissions(p: TokenPermissions): { label: string; ok: b
   items.push({
     label: 'Repository Creation',
     ok: p.contents === 'write',
-    detail: p.contents === 'write' ? 'Can create and push to new repositories'
+    detail: p.contents === 'write' ? 'Can create and push to new repositories ✓'
       : 'Requires Contents write permission',
   });
 
